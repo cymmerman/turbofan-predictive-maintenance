@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Turbofan Engine Fleet Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; background: #0d1117; color: #e6edf3; }
+  .header { background: #161b22; padding: 16px 30px; border-bottom: 1px solid #30363d;
+            display: flex; justify-content: space-between; align-items: center; }
+  .header h1 { font-size: 18px; color: #58a6ff; }
+  .header p { font-size: 12px; color: #8b949e; margin-top: 3px; }
+  .fleet-bar { display: flex; gap: 20px; align-items: center; }
+  .fleet-stat { text-align: center; }
+  .fleet-stat .val { font-size: 22px; font-weight: bold; }
+  .fleet-stat .lbl { font-size: 10px; color: #8b949e; text-transform: uppercase; }
+  .main { display: grid; grid-template-columns: 260px 1fr; height: calc(100vh - 72px); }
+  .sidebar { background: #161b22; border-right: 1px solid #30363d; overflow-y: auto; padding: 10px; }
+  .sidebar h3 { font-size: 11px; color: #8b949e; text-transform: uppercase;
+                letter-spacing: 1px; margin-bottom: 8px; padding: 0 4px; }
+  .engine-btn { width: 100%; text-align: left; padding: 8px 10px; margin-bottom: 3px;
+                border-radius: 6px; border: 1px solid #30363d; background: #0d1117;
+                color: #e6edf3; cursor: pointer; font-size: 12px;
+                display: grid; grid-template-columns: 1fr auto auto; gap: 6px; align-items: center; }
+  .engine-btn:hover { background: #1f2937; border-color: #58a6ff; }
+  .engine-btn.active { background: #1f3a5f; border-color: #58a6ff; }
+  .engine-btn.CRITICAL { border-left: 3px solid #f85149; }
+  .engine-btn.HIGH     { border-left: 3px solid #d29922; }
+  .engine-btn.MEDIUM   { border-left: 3px solid #58a6ff; }
+  .engine-btn.LOW      { border-left: 3px solid #3fb950; }
+  .risk-badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; font-weight: bold; }
+  .badge-CRITICAL { background: #3d1a1a; color: #f85149; }
+  .badge-HIGH     { background: #3d2e0a; color: #d29922; }
+  .badge-MEDIUM   { background: #0d2040; color: #58a6ff; }
+  .badge-LOW      { background: #0d2e1a; color: #3fb950; }
+  .health-pill { font-size: 10px; padding: 1px 6px; border-radius: 8px;
+                 background: #21262d; color: #8b949e; }
+  .content { padding: 16px; overflow-y: auto; }
+  .stat-cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 16px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 12px; }
+  .card-label { font-size: 10px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }
+  .card-value { font-size: 22px; font-weight: bold; margin-top: 4px; }
+  .card-sub { font-size: 11px; color: #8b949e; margin-top: 3px; }
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .chart-box { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px; }
+  .chart-box h4 { font-size: 12px; color: #8b949e; margin-bottom: 10px; }
+  .maint-box { background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+               padding: 14px; margin-bottom: 14px; display: flex; gap: 20px; align-items: center; }
+  .maint-box .action { font-size: 13px; color: #e6edf3; }
+  .maint-box .date { font-size: 12px; color: #8b949e; margin-top: 4px; }
+  .warning-banner { background: #3d1a1a; border: 1px solid #f85149; border-radius: 6px;
+                    padding: 8px 14px; margin-bottom: 12px; font-size: 12px; color: #f85149; }
+  .health-bar-wrap { background: #21262d; border-radius: 4px; height: 8px; width: 100%; margin-top: 6px; }
+  .health-bar { height: 8px; border-radius: 4px; transition: width 0.5s; }
+  canvas { max-height: 180px; }
+  .color-critical { color: #f85149; }
+  .color-high     { color: #d29922; }
+  .color-medium   { color: #58a6ff; }
+  .color-low      { color: #3fb950; }
+</style>
+</head>
+<body>
+<div class="header">
+  <div>
+    <h1>Turbofan Engine Fleet Monitor</h1>
+    <p>NASA C-MAPSS · Isolation Forest · Random Forest RUL · SHAP Explainability</p>
+  </div>
+  <div class="fleet-bar" id="fleet-stats"></div>
+</div>
+<div class="main">
+  <div class="sidebar">
+    <h3>Fleet — 100 Engines</h3>
+    <div id="engine-list"></div>
+  </div>
+  <div class="content" id="content">
+    <p style="color:#8b949e;margin-top:60px;text-align:center;font-size:14px">
+      Select an engine from the sidebar to view its full analysis
+    </p>
+  </div>
+</div>
+<script>
+let allData = {};
+let charts = {};
+
+async function loadData() {
+  const res = await fetch('dashboard_data.json');
+  allData = await res.json();
+  buildFleetStats();
+  buildSidebar();
+}
+
+function buildFleetStats() {
+  const counts = {CRITICAL:0, HIGH:0, MEDIUM:0, LOW:0};
+  let totalHealth = 0;
+  Object.values(allData).forEach(d => {
+    counts[d.priority]++;
+    totalHealth += d.health_score;
+  });
+  const avg = (totalHealth / 100).toFixed(1);
+  const el = document.getElementById('fleet-stats');
+  el.innerHTML =
+    "<div class='fleet-stat'><div class='val' style='color:#e6edf3'>" + avg + "</div>" +
+    "<div class='lbl'>Fleet Health</div></div>" +
+    "<div class='fleet-stat'><div class='val color-critical'>" + counts.CRITICAL + "</div>" +
+    "<div class='lbl'>Critical</div></div>" +
+    "<div class='fleet-stat'><div class='val color-high'>" + counts.HIGH + "</div>" +
+    "<div class='lbl'>High</div></div>" +
+    "<div class='fleet-stat'><div class='val color-medium'>" + counts.MEDIUM + "</div>" +
+    "<div class='lbl'>Medium</div></div>" +
+    "<div class='fleet-stat'><div class='val color-low'>" + counts.LOW + "</div>" +
+    "<div class='lbl'>Low</div></div>";
+}
+
+function buildSidebar() {
+  const list = document.getElementById('engine-list');
+  const order = {CRITICAL:0, HIGH:1, MEDIUM:2, LOW:3};
+  const sorted = Object.entries(allData)
+    .sort((a,b) => order[a[1].priority] - order[b[1].priority] ||
+                   a[1].health_score - b[1].health_score);
+  sorted.forEach(([id, data]) => {
+    const btn = document.createElement('button');
+    btn.className = "engine-btn " + data.priority;
+    btn.id = "btn-" + id;
+    const hc = data.health_score.toFixed(0);
+    const barColor = data.priority === 'CRITICAL' ? '#f85149' :
+                     data.priority === 'HIGH' ? '#d29922' :
+                     data.priority === 'MEDIUM' ? '#58a6ff' : '#3fb950';
+    btn.innerHTML =
+      "<span>Engine " + id + "</span>" +
+      "<span class='health-pill'>" + hc + "</span>" +
+      "<span class='risk-badge badge-" + data.priority + "'>" + data.priority + "</span>";
+    btn.onclick = () => selectEngine(id, btn);
+    list.appendChild(btn);
+  });
+}
+
+function destroyCharts() {
+  Object.values(charts).forEach(c => c.destroy());
+  charts = {};
+}
+
+function selectEngine(id, btn) {
+  document.querySelectorAll('.engine-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  destroyCharts();
+
+  const d = allData[id];
+  const lastRUL = Math.round(d.rul_predicted[d.rul_predicted.length - 1]);
+  const leadTime = d.max_cycle - d.first_warning;
+  const healthColor = d.priority === 'CRITICAL' ? '#f85149' :
+                      d.priority === 'HIGH' ? '#d29922' :
+                      d.priority === 'MEDIUM' ? '#58a6ff' : '#3fb950';
+
+  const warningBanner = d.priority === 'CRITICAL' || d.priority === 'HIGH' ?
+    "<div class='warning-banner'>Warning: Engine " + id + " flagged — " +
+    d.risk_score + " anomalous readings. Warning issued at cycle " +
+    d.first_warning + " (" + leadTime + " cycles before failure).</div>" : '';
+
+  document.getElementById('content').innerHTML =
+    warningBanner +
+    "<div style='display:flex;align-items:center;gap:12px;margin-bottom:14px'>" +
+      "<div style='font-size:20px;font-weight:bold'>Engine " + id + "</div>" +
+      "<span class='risk-badge badge-" + d.priority + "' style='font-size:13px;padding:3px 10px'>" +
+        d.priority + "</span>" +
+    "</div>" +
+    "<div class='maint-box'>" +
+      "<div style='flex:1'>" +
+        "<div class='card-label'>Maintenance recommendation</div>" +
+        "<div class='action'>" + d.action + "</div>" +
+        "<div class='date'>Inspection deadline: " + d.inspection_date + "</div>" +
+      "</div>" +
+      "<div style='text-align:center'>" +
+        "<div class='card-label'>Health score</div>" +
+        "<div style='font-size:32px;font-weight:bold;color:" + healthColor + "'>" +
+          d.health_score.toFixed(1) + "</div>" +
+        "<div class='health-bar-wrap'>" +
+          "<div class='health-bar' style='width:" + d.health_score + "%;background:" +
+            healthColor + "'></div>" +
+        "</div>" +
+      "</div>" +
+    "</div>" +
+    "<div class='stat-cards'>" +
+      "<div class='card'><div class='card-label'>Total lifespan</div>" +
+        "<div class='card-value'>" + d.max_cycle + "</div>" +
+        "<div class='card-sub'>cycles</div></div>" +
+      "<div class='card'><div class='card-label'>Anomalous readings</div>" +
+        "<div class='card-value' style='color:" + healthColor + "'>" + d.risk_score + "</div>" +
+        "<div class='card-sub'>flagged by ML</div></div>" +
+      "<div class='card'><div class='card-label'>Warning at cycle</div>" +
+        "<div class='card-value'>" + d.first_warning + "</div>" +
+        "<div class='card-sub'>" + leadTime + " cycles lead time</div></div>" +
+      "<div class='card'><div class='card-label'>Final RUL</div>" +
+        "<div class='card-value'>" + lastRUL + "</div>" +
+        "<div class='card-sub'>cycles at end of life</div></div>" +
+      "<div class='card'><div class='card-label'>Health score</div>" +
+        "<div class='card-value' style='color:" + healthColor + "'>" +
+          d.health_score.toFixed(1) + "</div>" +
+        "<div class='card-sub'>out of 100</div></div>" +
+    "</div>" +
+    "<div class='charts-grid'>" +
+      "<div class='chart-box'><h4>Remaining Useful Life — Predicted vs Actual</h4>" +
+        "<canvas id='rul-chart'></canvas></div>" +
+      "<div class='chart-box'><h4>Anomaly Score Over Time</h4>" +
+        "<canvas id='anomaly-chart'></canvas></div>" +
+      "<div class='chart-box'><h4>Sensor s9 (Top Signal)</h4>" +
+        "<canvas id='s9-chart'></canvas></div>" +
+      "<div class='chart-box'><h4>Sensor s14 (Second Signal)</h4>" +
+        "<canvas id='s14-chart'></canvas></div>" +
+    "</div>";
+
+  const makeOpts = () => ({
+    animation: false,
+    plugins: { legend: { labels: { color: '#8b949e', boxWidth: 10, font:{size:10} } } },
+    scales: {
+      x: { ticks: { color:'#8b949e', maxTicksLimit:8, font:{size:10} },
+           grid: { color:'#21262d' } },
+      y: { ticks: { color:'#8b949e', font:{size:10} },
+           grid: { color:'#21262d' } }
+    }
+  });
+
+  charts.rul = new Chart(document.getElementById('rul-chart'), {
+    type: 'line',
+    data: { labels: d.cycles, datasets: [
+      { label:'Actual RUL', data:d.rul_actual, borderColor:'#58a6ff',
+        borderWidth:1.5, pointRadius:0, fill:false },
+      { label:'Predicted RUL', data:d.rul_predicted, borderColor:'#f85149',
+        borderWidth:1.5, pointRadius:0, borderDash:[5,3], fill:false }
+    ]},
+    options: makeOpts()
+  });
+
+  charts.anomaly = new Chart(document.getElementById('anomaly-chart'), {
+    type:'line',
+    data:{ labels:d.cycles, datasets:[
+      { label:'Anomaly score', data:d.anomaly_score, borderColor:'#d29922',
+        borderWidth:1.5, pointRadius:0, fill:false }
+    ]},
+    options: makeOpts()
+  });
+
+  charts.s9 = new Chart(document.getElementById('s9-chart'), {
+    type:'line',
+    data:{ labels:d.cycles, datasets:[
+      { label:'s9 normalized', data:d.s9, borderColor:'#3fb950',
+        borderWidth:1.5, pointRadius:0, fill:false }
+    ]},
+    options: makeOpts()
+  });
+
+  charts.s14 = new Chart(document.getElementById('s14-chart'), {
+    type:'line',
+    data:{ labels:d.cycles, datasets:[
+      { label:'s14 normalized', data:d.s14, borderColor:'#bc8cff',
+        borderWidth:1.5, pointRadius:0, fill:false }
+    ]},
+    options: makeOpts()
+  });
+}
+
+loadData();
+</script>
+</body>
+</html>
